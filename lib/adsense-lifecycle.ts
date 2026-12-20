@@ -4,7 +4,15 @@ type AdWindow = Window & { adsbygoogle?: AdQueue };
 // A DOM node may survive StrictMode effect replay. Never enqueue it twice.
 const requestedAds = new WeakSet<HTMLElement>();
 
-export default function observeAd(ad: HTMLElement, container: HTMLElement): () => void {
+const NEAR_VIEWPORT_PX = 100;
+
+export default function observeAd(
+  ad: HTMLElement,
+  container: HTMLElement,
+  loading: 'default' | 'near-viewport' = 'default',
+): () => void {
+  const nearViewport = loading === 'near-viewport';
+  const fallback = nearViewport && typeof IntersectionObserver === 'undefined';
   const win = window as AdWindow;
   let disposed = false;
   let inView = typeof IntersectionObserver === 'undefined';
@@ -19,6 +27,8 @@ export default function observeAd(ad: HTMLElement, container: HTMLElement): () =
     disposed = true;
     intersection?.disconnect();
     resize?.disconnect();
+    if (nearViewport) document.removeEventListener('visibilitychange', onChange);
+    if (fallback) window.removeEventListener('scroll', onChange);
     window.removeEventListener('resize', onChange);
     window.removeEventListener('toolsify:consent-change', onChange);
     window.removeEventListener('storage', onChange);
@@ -26,6 +36,11 @@ export default function observeAd(ad: HTMLElement, container: HTMLElement): () =
 
   function requestAd() {
     if (disposed || !inView || !ad.isConnected || ad.getBoundingClientRect().width <= 0) return;
+    if (nearViewport && document.visibilityState !== 'visible') return;
+    if (fallback) {
+      const { top, bottom } = container.getBoundingClientRect();
+      if (top > window.innerHeight + NEAR_VIEWPORT_PX || bottom < -NEAR_VIEWPORT_PX) return;
+    }
     if (requestedAds.has(ad) || ad.hasAttribute('data-adsbygoogle-status')) {
       cleanup();
       return;
@@ -70,6 +85,8 @@ export default function observeAd(ad: HTMLElement, container: HTMLElement): () =
     cleanup();
   }
 
+  if (nearViewport) document.addEventListener('visibilitychange', onChange);
+  if (fallback) window.addEventListener('scroll', onChange, { passive: true });
   window.addEventListener('toolsify:consent-change', onChange);
   window.addEventListener('storage', onChange);
   window.addEventListener('resize', onChange);
@@ -81,10 +98,13 @@ export default function observeAd(ad: HTMLElement, container: HTMLElement): () =
   if (typeof IntersectionObserver !== 'undefined') {
     intersection = new IntersectionObserver(
       (entries) => {
-        inView = entries.some((entry) => entry.isIntersecting);
+        // A fast scroll can produce both enter and exit records in one delivery.
+        inView = nearViewport
+          ? entries[entries.length - 1].isIntersecting
+          : entries.some((entry) => entry.isIntersecting);
         requestAd();
       },
-      { rootMargin: '300px 0px' },
+      { rootMargin: nearViewport ? `${NEAR_VIEWPORT_PX}px 0px` : '300px 0px' },
     );
     intersection.observe(container);
   }

@@ -10,13 +10,14 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 
 // Each fixture gets a fresh module and DOM mocks. No real script or network is loaded.
-function createFixture({ width = 320, consent = null, queue } = {}) {
+function createFixture({ width = 320, consent = null, queue, loading, fallback = false } = {}) {
   const listeners = new Map();
   let intersectionObserver;
   let resizeObserver;
   let currentWidth = width;
   let savedConsent = consent;
   const win = {
+    innerHeight: 700,
     adsbygoogle: queue,
     localStorage: { getItem: () => savedConsent },
     addEventListener(event, listener) {
@@ -30,9 +31,15 @@ function createFixture({ width = 320, consent = null, queue } = {}) {
   const context = {
     exports: {},
     window: win,
+    document: {
+      visibilityState: 'visible',
+      addEventListener: win.addEventListener,
+      removeEventListener: win.removeEventListener,
+    },
     process: { env: { NODE_ENV: 'test' } },
     IntersectionObserver: class {
-      constructor(callback) {
+      constructor(callback, options) {
+        this.options = options;
         this.callback = callback;
         this.disconnected = false;
         intersectionObserver = this;
@@ -54,7 +61,10 @@ function createFixture({ width = 320, consent = null, queue } = {}) {
       }
     },
   };
+  if (fallback) delete context.IntersectionObserver;
   vm.runInNewContext(compiled, context);
+  let top = 0;
+  const container = { getBoundingClientRect: () => ({ top, bottom: top + 200 }) };
   const ad = {
     isConnected: true,
     getBoundingClientRect: () => ({ width: currentWidth }),
@@ -63,8 +73,17 @@ function createFixture({ width = 320, consent = null, queue } = {}) {
   return {
     ad,
     win,
-    attach: (node = ad) => context.exports.default(node, {}),
-    view: (visible) => intersectionObserver.callback([{ isIntersecting: visible }]),
+    attach: (node = ad) => context.exports.default(node, container, loading),
+    view: (...states) => intersectionObserver.callback(states.map((isIntersecting) => ({ isIntersecting }))),
+    margin: () => intersectionObserver.options.rootMargin,
+    setVisibility(value) {
+      context.document.visibilityState = value;
+      listeners.get('visibilitychange')?.forEach((fn) => fn());
+    },
+    moveTo(value) {
+      top = value;
+      listeners.get('scroll')?.forEach((fn) => fn());
+    },
     resize(newWidth) {
       currentWidth = newWidth;
       resizeObserver.callback();
@@ -78,7 +97,7 @@ function createFixture({ width = 320, consent = null, queue } = {}) {
         [...listeners.values()].reduce((total, set) => total + set.size, 0),
         0,
       );
-      assert.equal(intersectionObserver.disconnected, true);
+      if (!fallback) assert.equal(intersectionObserver.disconnected, true);
       assert.equal(resizeObserver.disconnected, true);
     },
   };
@@ -203,5 +222,53 @@ describe('AdSense consent changes', () => {
     fixture.setConsent(preferences(false));
     fixture.resize(320);
     assert.equal(fixture.win.adsbygoogle, undefined);
+  });
+});
+
+describe('Near-viewport AdSense slots', () => {
+  it('preserves the standard margin on other slots', () => {
+    const fixture = createFixture();
+    const cleanup = fixture.attach();
+    assert.equal(fixture.margin(), '300px 0px');
+    cleanup();
+    fixture.assertCleanedUp();
+  });
+
+  it('waits for a visible tab and current permission, then queues only once', () => {
+    const fixture = createFixture({ loading: 'near-viewport' });
+    fixture.setVisibility('hidden');
+    fixture.attach();
+    assert.equal(fixture.margin(), '100px 0px');
+    fixture.view(true);
+    fixture.resize(640);
+    assert.equal(fixture.win.adsbygoogle, undefined);
+    fixture.setConsent(preferences(false));
+    fixture.setVisibility('visible');
+    assert.equal(fixture.win.adsbygoogle, undefined);
+    fixture.setConsent(preferences(true));
+    fixture.setVisibility('hidden');
+    fixture.setVisibility('visible');
+    assert.equal(fixture.win.adsbygoogle.length, 1);
+    fixture.assertCleanedUp();
+  });
+
+  it('does not request a slot that left the viewport in the same observer delivery', () => {
+    const fixture = createFixture({ loading: 'near-viewport' });
+    const cleanup = fixture.attach();
+    fixture.view(true, false);
+    fixture.setVisibility('visible');
+    assert.equal(fixture.win.adsbygoogle, undefined);
+    cleanup();
+    fixture.assertCleanedUp();
+  });
+
+  it('waits for a nearby slot even without IntersectionObserver', () => {
+    const fixture = createFixture({ loading: 'near-viewport', fallback: true });
+    fixture.moveTo(900);
+    fixture.attach();
+    assert.equal(fixture.win.adsbygoogle, undefined);
+    fixture.moveTo(800);
+    assert.equal(fixture.win.adsbygoogle.length, 1);
+    fixture.assertCleanedUp();
   });
 });

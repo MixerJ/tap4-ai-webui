@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 
 import isAdConfigured from '@/lib/adsense-config';
 import observeAd from '@/lib/adsense-lifecycle';
+import { AD_SLOTS } from '@/lib/adsense-slots';
 
 interface AdSenseProps {
   adSlot: string;
@@ -34,7 +35,8 @@ export default function AdSense({
     if (!adsenseEnabled || !adsenseClientId || !adSlot || !adRef.current || !containerRef.current) {
       return undefined;
     }
-    return observeAd(adRef.current, containerRef.current);
+    const nearViewport = adSlot === AD_SLOTS.home.nativeCard || adSlot === AD_SLOTS.ai.middle;
+    return observeAd(adRef.current, containerRef.current, nearViewport ? 'near-viewport' : 'default');
   }, [adSlot, adsenseClientId, adsenseEnabled, adFormat, adLayout, adLayoutKey, fullWidthResponsive]);
 
   if (!adsenseEnabled || !adsenseClientId || !adSlot) {
